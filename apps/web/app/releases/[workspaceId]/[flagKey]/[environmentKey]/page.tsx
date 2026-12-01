@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { DecisionHistory } from "../../../../../components/DecisionHistory";
 import { GatePanel } from "../../../../../components/GatePanel";
 import { TrendChart } from "../../../../../components/TrendChart";
 import {
@@ -6,8 +7,8 @@ import {
   loadReleaseDashboard,
   parseReleaseTarget,
   type ReleaseDashboardData,
-  type RolloutState,
 } from "../../../../../lib/release-api";
+import { STATUS_LABEL } from "../../../../../lib/decision-history";
 import { buildTrendSeries } from "../../../../../lib/trends";
 
 // Metrics and gate verdicts change as telemetry lands; never cache the page.
@@ -16,14 +17,6 @@ export const dynamic = "force-dynamic";
 interface ReleasePageProps {
   params: Promise<Record<string, string>>;
 }
-
-const STATUS_LABEL: Record<RolloutState["status"], string> = {
-  not_started: "Not started",
-  running: "Running",
-  paused: "Paused",
-  completed: "Completed",
-  rolled_back: "Rolled back",
-};
 
 export default async function ReleasePage({ params }: ReleasePageProps) {
   const target = parseReleaseTarget(await params);
@@ -112,6 +105,8 @@ export default async function ReleasePage({ params }: ReleasePageProps) {
           <p>No metrics yet. Replay telemetry and run the metrics worker to fill this view.</p>
         </section>
       )}
+
+      <DecisionHistory progress={progress} />
     </main>
   );
 }

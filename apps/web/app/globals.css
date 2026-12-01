@@ -299,3 +299,47 @@ button.primary {
   padding: 0.2rem 0.6rem;
   text-align: left;
 }
+
+.decision-stop {
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid #7d4e00;
+  background: #fff7e6;
+}
+
+.decision-stop-rolled_back {
+  border-left-color: #b42318;
+  background: #fdecea;
+}
+
+.decision-list {
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.decision {
+  padding-left: 0.75rem;
+  border-left: 2px solid #d0d5dd;
+}
+
+.decision-stop-entry {
+  border-left-color: #b42318;
+}
+
+.decision p {
+  margin: 0.15rem 0;
+}
+
+.decision-change {
+  font-size: 0.9rem;
+}
+
+.decision-reason {
+  font-style: italic;
+}
+
+.decision-gate summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+}

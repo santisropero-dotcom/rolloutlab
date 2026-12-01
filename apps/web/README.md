@@ -18,5 +18,6 @@ The page resolves `new-checkout` on every request through the local OpenFeature 
 - **Rollout:** status, exposure percentage, version and stage from `GET …/rollout`.
 - **Release gates:** the verdict from `GET …/rollout/gates/evaluation` (pass, blocked, or waiting for data) and every rule with its message, worst first.
 - **Metric trends:** error rate and p95 latency per time window for the treatment and control cohorts, from `GET …/telemetry/metrics`, with the gate limit as a dashed line. Windows without traffic are gaps, not zeros. Each point has a tooltip, and "Show as table" lists the same numbers.
+- **Decision history:** every rollout transition from `GET …/rollout`, newest first: what changed (status, version, stage, exposure), who did it, when, and the reason given. When the rollout is paused or rolled back, the decision that stopped it is repeated at the top. Advances show the gate verdict that let them through (event count, metrics digest, each rule); blocked advance attempts are refused by the API and are not recorded.
 
 The page reads from the API with `ROLLOUTLAB_API_URL` (default `http://localhost:4000`) as `ROLLOUTLAB_DASHBOARD_USER` (default `carol`, a viewer in the demo seed). It never writes. To fill it locally: start the API, run `pnpm --filter @rolloutlab/api telemetry:replay`, then `pnpm --filter @rolloutlab/worker metrics:once`.
