@@ -8,6 +8,12 @@ import {
   type GatePolicy,
 } from "@rolloutlab/metrics";
 import {
+  checkDecision,
+  simulateRollback,
+  type ProposalDecision,
+  type RollbackProposal,
+} from "./domain/rollback-proposals.js";
+import {
   applyTransition,
   INITIAL_STATE,
   type RolloutState,
@@ -44,6 +50,8 @@ export interface RolloutTransition {
   at: string;
   /** The release-gate evaluation that allowed an `advance`; absent for other actions. */
   gate?: GateEvaluation;
+  /** The rollback proposal whose approval made this move, if any. */
+  proposalId?: string;
 }
 
 export interface NewTransition {
@@ -51,6 +59,17 @@ export interface NewTransition {
   /** The `sequence` the caller saw; a mismatch means someone moved first. */
   baseSequence: number;
   reason?: string;
+}
+
+export interface NewRollbackProposal {
+  /** The rollout `sequence` the proposer saw. */
+  baseSequence: number;
+  reason: string;
+}
+
+export interface RollbackDecisionInput {
+  decision: ProposalDecision;
+  note?: string;
 }
 
 export interface TelemetryPage {
@@ -141,6 +160,8 @@ export class MemoryStore {
     string,
     { policy: GatePolicy; updatedAt: string; updatedBy: string }
   >();
+  /** Rollback proposals, oldest first, same key as targeting. */
+  private readonly rollbackProposals = new Map<string, RollbackProposal[]>();
   private sequence = 0;
 
   constructor(private readonly now: () => Date = () => new Date()) {}
@@ -417,6 +438,7 @@ export class MemoryStore {
     environmentKey: string,
     input: NewTransition,
     actor: string,
+    proposalId?: string,
   ): { state: RolloutState; transition: RolloutTransition } {
     const flag = this.requireFlagAndEnvironment(workspaceId, flagKey, environmentKey);
     const key = targetingKey(workspaceId, flagKey, environmentKey);
@@ -457,12 +479,152 @@ export class MemoryStore {
       actor,
       at: this.now().toISOString(),
       ...(gate && { gate }),
+      ...(proposalId !== undefined && { proposalId }),
     };
     this.rolloutProgress.set(key, {
       state: result.state,
       history: [...saved.history, transition],
     });
+    // Any move makes pending rollback simulations stale. An approval marks its
+    // own proposal approved right after this.
+    for (const proposal of this.rollbackProposals.get(key) ?? []) {
+      if (proposal.status === "pending") {
+        proposal.status = "outdated";
+        proposal.outdatedBySequence = transition.sequence;
+      }
+    }
     return { state: { ...result.state }, transition: cloneTransition(transition) };
+  }
+
+  /** Rollback proposals for one flag in one environment, newest first. */
+  listRollbackProposals(
+    workspaceId: string,
+    flagKey: string,
+    environmentKey: string,
+  ): RollbackProposal[] {
+    this.requireFlagAndEnvironment(workspaceId, flagKey, environmentKey);
+    const proposals = this.rollbackProposals.get(targetingKey(workspaceId, flagKey, environmentKey));
+    return (proposals ?? []).map((p) => structuredClone(p)).reverse();
+  }
+
+  getRollbackProposal(
+    workspaceId: string,
+    flagKey: string,
+    environmentKey: string,
+    proposalId: string,
+  ): RollbackProposal {
+    return structuredClone(
+      this.findRollbackProposal(workspaceId, flagKey, environmentKey, proposalId),
+    );
+  }
+
+  /**
+   * Records a proposal to roll back, with a dry run of what approving it would
+   * do. Only one proposal can be pending at a time, so reviewers never have
+   * to choose between two simulations of the same move.
+   */
+  proposeRollback(
+    workspaceId: string,
+    flagKey: string,
+    environmentKey: string,
+    input: NewRollbackProposal,
+    actor: string,
+  ): RollbackProposal {
+    const flag = this.requireFlagAndEnvironment(workspaceId, flagKey, environmentKey);
+    const key = targetingKey(workspaceId, flagKey, environmentKey);
+    const state = this.rolloutProgress.get(key)?.state ?? INITIAL_STATE;
+    if (input.baseSequence !== state.sequence) {
+      throw new ApiError(
+        409,
+        "CONFLICT",
+        `Rollout is at transition ${state.sequence}, not ${input.baseSequence}; reload and try again`,
+      );
+    }
+    const proposals = this.rollbackProposals.get(key) ?? [];
+    const pending = proposals.find((p) => p.status === "pending");
+    if (pending) {
+      throw new ApiError(409, "CONFLICT", `Rollback proposal ${pending.id} is already pending`, {
+        proposalId: pending.id,
+      });
+    }
+    const result = simulateRollback({
+      state,
+      context: { versions: this.rolloutVersions.get(key) ?? [], flagArchived: flag.archived },
+      flagDefault: flag.defaultValue,
+      metrics: this.metrics.get(key)?.metrics ?? null,
+      gate: this.evaluateReleaseGates(workspaceId, flagKey, environmentKey).evaluation,
+    });
+    if (!result.ok) {
+      throw new ApiError(409, "INVALID_TRANSITION", `Cannot propose a rollback: ${result.problem}`);
+    }
+    const proposal: RollbackProposal = {
+      id: this.nextId("rbp"),
+      workspaceId,
+      flagKey,
+      environmentKey,
+      status: "pending",
+      reason: input.reason,
+      proposedBy: actor,
+      proposedAt: this.now().toISOString(),
+      baseSequence: state.sequence,
+      simulation: result.simulation,
+      decision: null,
+      outdatedBySequence: null,
+    };
+    proposals.push(proposal);
+    this.rollbackProposals.set(key, proposals);
+    return structuredClone(proposal);
+  }
+
+  /**
+   * Approves or rejects a pending proposal. Approval applies the simulated
+   * `roll_back` as the approver, with the proposal linked in the history.
+   */
+  decideRollbackProposal(
+    workspaceId: string,
+    flagKey: string,
+    environmentKey: string,
+    proposalId: string,
+    input: RollbackDecisionInput,
+    actor: string,
+  ): { proposal: RollbackProposal; state: RolloutState } {
+    const proposal = this.findRollbackProposal(workspaceId, flagKey, environmentKey, proposalId);
+    const check = checkDecision(proposal, input.decision, actor);
+    if (!check.ok) {
+      throw check.status === 403
+        ? new ApiError(403, "FORBIDDEN", check.problem)
+        : new ApiError(409, "PROPOSAL_NOT_PENDING", check.problem, { status: proposal.status });
+    }
+    const note = input.note ?? "";
+    let transitionSequence: number | null = null;
+    if (input.decision === "approve") {
+      const { transition } = this.transitionRollout(
+        workspaceId,
+        flagKey,
+        environmentKey,
+        {
+          action: "roll_back",
+          baseSequence: proposal.baseSequence,
+          reason: `Approved rollback proposal ${proposal.id}: ${proposal.reason}`,
+        },
+        actor,
+        proposal.id,
+      );
+      transitionSequence = transition.sequence;
+      proposal.outdatedBySequence = null;
+    }
+    proposal.status = input.decision === "approve" ? "approved" : "rejected";
+    proposal.decision = {
+      decision: input.decision,
+      by: actor,
+      at: this.now().toISOString(),
+      note,
+      transitionSequence,
+    };
+    return {
+      proposal: structuredClone(proposal),
+      state: this.getRolloutProgress(workspaceId, flagKey, environmentKey).state,
+    };
   }
 
   /**
@@ -669,6 +831,22 @@ export class MemoryStore {
     if (!flag) throw new ApiError(404, "NOT_FOUND", `Flag "${flagKey}" not found`);
     this.requireEnvironment(workspaceId, environmentKey);
     return flag;
+  }
+
+  private findRollbackProposal(
+    workspaceId: string,
+    flagKey: string,
+    environmentKey: string,
+    proposalId: string,
+  ): RollbackProposal {
+    this.requireFlagAndEnvironment(workspaceId, flagKey, environmentKey);
+    const proposal = this.rollbackProposals
+      .get(targetingKey(workspaceId, flagKey, environmentKey))
+      ?.find((p) => p.id === proposalId);
+    if (!proposal) {
+      throw new ApiError(404, "NOT_FOUND", `Rollback proposal "${proposalId}" not found`);
+    }
+    return proposal;
   }
 
   private findFlag(workspaceId: string, key: string): Flag | undefined {

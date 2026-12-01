@@ -1,6 +1,6 @@
 # @rolloutlab/api
 
-Fastify API for workspaces, environments, flags, targeting rules, rollout plans, rollout stages and telemetry. Data lives in memory for now and is seeded with synthetic demo workspaces on start.
+Fastify API for workspaces, environments, flags, targeting rules, rollout plans, rollout stages, rollback proposals and telemetry. Data lives in memory for now and is seeded with synthetic demo workspaces on start.
 
 ## Identity (local only)
 
@@ -13,11 +13,11 @@ Requests name a synthetic user in the `x-rolloutlab-user` header. There is no re
 | `carol` | `storefront` | viewer |
 | `dave` | `payments` | owner |
 
-| Role | Read | Create/update flags | Create environments | Send telemetry and metrics |
-|---|---|---|---|---|
-| owner | ✅ | ✅ | ✅ | ✅ |
-| editor | ✅ | ✅ | — | ✅ |
-| viewer | ✅ | — | — | — |
+| Role | Read | Create/update flags | Create environments | Send telemetry and metrics | Propose rollbacks | Decide rollback proposals |
+|---|---|---|---|---|---|---|
+| owner | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| editor | ✅ | ✅ | — | ✅ | ✅ | — |
+| viewer | ✅ | — | — | — | — | — |
 
 A user outside a workspace gets `404`, the same answer as for a workspace that does not exist.
 
@@ -43,6 +43,10 @@ A user outside a workspace gets `404`, the same answer as for a workspace that d
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/gates` | read |
 | PUT | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/gates` | owner, editor |
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/gates/evaluation` | read |
+| GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals` | read |
+| GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals/:proposalId` | read |
+| POST | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals` | owner, editor |
+| POST | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals/:proposalId/decision` | owner (not the proposer, to approve) |
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/events` | read |
 | POST | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/events` | owner, editor |
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/metrics` | read |
@@ -227,6 +231,30 @@ Limits are inclusive: exactly at the limit passes. `null` turns a limit off; at 
 - `start`, `pause`, `resume` and `roll_back` are never gated: rolling back a red canary must always work.
 
 Metrics currently cover all telemetry for the flag and environment, not just the current stage.
+
+## Rollback proposals
+
+A reviewed path to `roll_back` (`src/domain/rollback-proposals.ts`). An owner or editor proposes; an owner who did not write the proposal approves or rejects it.
+
+- `POST …/rollout/rollback-proposals` with `{ "baseSequence", "reason" }` → `201` with a **simulation** of the rollback. Nothing changes yet. The simulation holds:
+  - `from` / `to`: the current rollout state and the state `roll_back` would produce
+  - `exposure`: share inside the rollout before and after (0 %), the value served inside it, and the flag default everyone gets afterwards
+  - `observed`: treatment and control totals from the latest cohort metrics (`null` if none were computed), with `eventCount` and `sourceDigest`
+  - `gate`: the release-gate verdict, breached rules and their sentences
+  - `caveat`: the guardrail compares cohorts over the same period, which shows that treatment did worse, not that the flag caused it
+- Refused with `409 INVALID_TRANSITION` when there is nothing to roll back, `409 CONFLICT` for a stale `baseSequence` or while another proposal is pending (`error.details.proposalId`), `400` without a reason.
+- `POST …/rollback-proposals/:proposalId/decision` with `{ "decision": "approve" | "reject", "note" }`, owners only (`403` for editors and viewers):
+  - `approve` applies `roll_back` as the approver. The history entry has `proposalId` and the reason `Approved rollback proposal <id>: <reason>`. Nobody approves their own proposal (`403`).
+  - `reject` needs a `note` and leaves the rollout as it is. The proposer can reject their own proposal to withdraw it.
+- Any rollout transition marks a pending proposal `outdated` (`outdatedBySequence`), because its simulation no longer matches. Deciding a proposal that is not `pending` → `409 PROPOSAL_NOT_PENDING` with `error.details.status`.
+- `GET …/rollback-proposals` lists proposals newest first; statuses are `pending`, `approved`, `rejected`, `outdated`.
+
+```sh
+curl -s -X POST localhost:4000/workspaces/storefront/flags/new-checkout/environments/production/rollout/rollback-proposals \
+  -H 'x-rolloutlab-user: bob' -H 'content-type: application/json' -d '{"baseSequence":1,"reason":"Canary errors at 6 %"}'
+curl -s -X POST localhost:4000/workspaces/storefront/flags/new-checkout/environments/production/rollout/rollback-proposals/<id>/decision \
+  -H 'x-rolloutlab-user: alice' -H 'content-type: application/json' -d '{"decision":"approve","note":"Error budget spent"}'
+```
 
 ```sh
 # after the synthetic replay (treatment 6 % errors) and one worker run:
