@@ -10,6 +10,7 @@ describe("role permissions", () => {
       "telemetry:write": true,
       "rollback:propose": true,
       "rollback:approve": true,
+      "audit:read": true,
     },
     editor: {
       "workspace:read": true,
@@ -18,6 +19,7 @@ describe("role permissions", () => {
       "telemetry:write": true,
       "rollback:propose": true,
       "rollback:approve": false,
+      "audit:read": true,
     },
     viewer: {
       "workspace:read": true,
@@ -26,6 +28,7 @@ describe("role permissions", () => {
       "telemetry:write": false,
       "rollback:propose": false,
       "rollback:approve": false,
+      "audit:read": false,
     },
   };
 

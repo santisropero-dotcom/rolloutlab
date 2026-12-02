@@ -14,7 +14,8 @@ export type Permission =
   | "environments:write"
   | "telemetry:write"
   | "rollback:propose"
-  | "rollback:approve";
+  | "rollback:approve"
+  | "audit:read";
 
 const grants: Readonly<Record<Role, readonly Permission[]>> = {
   owner: [
@@ -24,8 +25,9 @@ const grants: Readonly<Record<Role, readonly Permission[]>> = {
     "telemetry:write",
     "rollback:propose",
     "rollback:approve",
+    "audit:read",
   ],
-  editor: ["workspace:read", "flags:write", "telemetry:write", "rollback:propose"],
+  editor: ["workspace:read", "flags:write", "telemetry:write", "rollback:propose", "audit:read"],
   viewer: ["workspace:read"],
 };
 

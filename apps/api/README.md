@@ -1,6 +1,6 @@
 # @rolloutlab/api
 
-Fastify API for workspaces, environments, flags, targeting rules, rollout plans, rollout stages, rollback proposals and telemetry. Data lives in memory for now and is seeded with synthetic demo workspaces on start.
+Fastify API for workspaces, environments, flags, targeting rules, rollout plans, rollout stages, rollback proposals, telemetry and an audit log. Data lives in memory for now and is seeded with synthetic demo workspaces on start.
 
 ## Identity (local only)
 
@@ -13,11 +13,11 @@ Requests name a synthetic user in the `x-rolloutlab-user` header. There is no re
 | `carol` | `storefront` | viewer |
 | `dave` | `payments` | owner |
 
-| Role | Read | Create/update flags | Create environments | Send telemetry and metrics | Propose rollbacks | Decide rollback proposals |
-|---|---|---|---|---|---|---|
-| owner | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| editor | ✅ | ✅ | — | ✅ | ✅ | — |
-| viewer | ✅ | — | — | — | — | — |
+| Role | Read | Create/update flags | Create environments | Send telemetry and metrics | Propose rollbacks | Decide rollback proposals | Read the audit log |
+|---|---|---|---|---|---|---|---|
+| owner | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| editor | ✅ | ✅ | — | ✅ | ✅ | — | ✅ |
+| viewer | ✅ | — | — | — | — | — | — |
 
 A user outside a workspace gets `404`, the same answer as for a workspace that does not exist.
 
@@ -51,6 +51,7 @@ A user outside a workspace gets `404`, the same answer as for a workspace that d
 | POST | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/events` | owner, editor |
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/metrics` | read |
 | PUT | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/metrics` | owner, editor |
+| GET | `/workspaces/:workspaceId/audit` | owner, editor |
 
 Flag and environment keys are lowercase kebab case (`new-checkout`). New flags default to `false`. Errors use `{ "error": { "code", "message" } }`, plus `details` where there is more to say (a blocked advance includes the gate evaluation).
 
@@ -261,4 +262,24 @@ curl -s -X POST localhost:4000/workspaces/storefront/flags/new-checkout/environm
 curl -s -X POST localhost:4000/workspaces/storefront/flags/new-checkout/environments/production/rollout/transitions \
   -H 'x-rolloutlab-user: bob' -H 'content-type: application/json' -d '{"action":"advance","baseSequence":1}'
 # 409 {"error":{"code":"GATE_BLOCKED","message":"Cannot advance: Release gate breached: Treatment error rate 5.13 % is above the 2 % limit; Treatment errors exceed control by 4.09 pp, more than the 1 pp allowed","details":{"gate":{…}}}}
+```
+
+## Audit log
+
+Every rollout decision leaves an entry in its workspace's audit log (`src/domain/audit.ts`). Entries are append-only; the API has no way to edit or delete one.
+
+| Action | Recorded when |
+|---|---|
+| `rollout.version_created` | a rollout version is published (including the seeded one) |
+| `rollout.transitioned` | a stage move is applied, or refused by the release gate (`GATE_BLOCKED`) or the caller's role (`FORBIDDEN`) |
+| `rollout.gates_updated` | a gate policy is saved; `details` lists each changed limit with its old and new value |
+| `rollback.proposed` | a proposal is recorded, or a role without `rollback:propose` tries |
+| `rollback.approved` / `rollback.rejected` | an owner decides, or a decision is refused: wrong role, self-approval (`FORBIDDEN`) or not pending (`PROPOSAL_NOT_PENDING`) |
+
+Each entry has a per-workspace `sequence`, `action`, `outcome` (`applied` or `denied`), `actor`, `at`, a one-line `summary`, `denialCode` and flat `details` (proposal id, transition sequence, gate verdict, breached rules, metrics digest, reason or note, proposals a move made `outdated`). Refusals are only recorded for members acting on a flag and environment that exist; outsiders (`404`), anonymous calls (`401`), stale `baseSequence` conflicts and moves the state machine does not allow change nothing and are not logged.
+
+`GET /workspaces/:workspaceId/audit` lists entries newest first. Filters: `flagKey`, `environmentKey`, `action`, `outcome`, `actor`; paging: `limit` (1–200, default 50) and `before=<nextBefore>` from the previous page.
+
+```sh
+curl -s 'localhost:4000/workspaces/storefront/audit?outcome=denied' -H 'x-rolloutlab-user: alice'
 ```

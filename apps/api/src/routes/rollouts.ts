@@ -1,6 +1,8 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { gatePolicyProblems, type GatePolicy } from "@rolloutlab/metrics";
-import { authorize } from "../auth.js";
+import { authorize, USER_HEADER } from "../auth.js";
+import type { AuditAction } from "../domain/audit.js";
+import type { Permission } from "../domain/roles.js";
 import { PROPOSAL_DECISIONS } from "../domain/rollback-proposals.js";
 import { ACTIONS_NEEDING_REASON, TRANSITION_ACTIONS } from "../domain/rollout-state.js";
 import {
@@ -112,6 +114,41 @@ interface ProposalParams extends RolloutParams {
   proposalId: string;
 }
 
+/**
+ * `authorize`, plus an audit entry when a member is refused for their role.
+ * Outsiders (404) and missing identities (401) are not recorded: they say
+ * nothing about who tried to change a rollout.
+ */
+function authorizeAudited(
+  store: MemoryStore,
+  request: FastifyRequest<{ Params: RolloutParams }>,
+  permission: Permission,
+  action: AuditAction,
+  details: Record<string, string | number | boolean | null>,
+) {
+  const { workspaceId, flagKey, environmentKey } = request.params;
+  try {
+    return authorize(store, request, workspaceId, permission);
+  } catch (error) {
+    if (error instanceof ApiError && error.statusCode === 403) {
+      // A 403 means the caller is a member, so the header names a real user.
+      const actor = String(request.headers[USER_HEADER]).trim();
+      const role = store.getMembership(workspaceId, actor)?.role ?? null;
+      store.recordDeniedAttempt({
+        workspaceId,
+        flagKey,
+        environmentKey,
+        action,
+        actor,
+        denialCode: "FORBIDDEN",
+        summary: `Refused: role ${role ?? "unknown"} lacks ${permission}`,
+        details: { ...details, role, permission },
+      });
+    }
+    throw error;
+  }
+}
+
 export function registerRolloutRoutes(app: FastifyInstance, store: MemoryStore): void {
   const path = "/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout";
 
@@ -176,7 +213,10 @@ export function registerRolloutRoutes(app: FastifyInstance, store: MemoryStore):
     { schema: { params: rolloutParams, body: transitionBody } },
     async (request) => {
       const { workspaceId, flagKey, environmentKey } = request.params;
-      const membership = authorize(store, request, workspaceId, "flags:write");
+      const membership = authorizeAudited(store, request, "flags:write", "rollout.transitioned", {
+        transitionAction: request.body.action,
+        baseSequence: request.body.baseSequence,
+      });
       const reason = request.body.reason?.trim() ?? "";
       if (ACTIONS_NEEDING_REASON.includes(request.body.action) && reason === "") {
         throw new ApiError(
@@ -263,7 +303,9 @@ export function registerRolloutRoutes(app: FastifyInstance, store: MemoryStore):
     { schema: { params: rolloutParams, body: proposalBody } },
     async (request, reply) => {
       const { workspaceId, flagKey, environmentKey } = request.params;
-      const membership = authorize(store, request, workspaceId, "rollback:propose");
+      const membership = authorizeAudited(store, request, "rollback:propose", "rollback.proposed", {
+        baseSequence: request.body.baseSequence,
+      });
       const reason = request.body.reason.trim();
       if (reason === "") {
         throw new ApiError(400, "VALIDATION_FAILED", "A reason is required to propose a rollback");
@@ -284,7 +326,13 @@ export function registerRolloutRoutes(app: FastifyInstance, store: MemoryStore):
     { schema: { params: proposalParams, body: decisionBody } },
     async (request) => {
       const { workspaceId, flagKey, environmentKey, proposalId } = request.params;
-      const membership = authorize(store, request, workspaceId, "rollback:approve");
+      const membership = authorizeAudited(
+        store,
+        request,
+        "rollback:approve",
+        request.body.decision === "approve" ? "rollback.approved" : "rollback.rejected",
+        { proposalId },
+      );
       const note = request.body.note?.trim() ?? "";
       if (request.body.decision === "reject" && note === "") {
         throw new ApiError(400, "VALIDATION_FAILED", "A note is required to reject a proposal");

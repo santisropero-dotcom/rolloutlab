@@ -8,6 +8,14 @@ import {
   type GatePolicy,
 } from "@rolloutlab/metrics";
 import {
+  describeState,
+  pageAuditEntries,
+  type AuditEntry,
+  type AuditFilter,
+  type AuditPage,
+  type NewAuditEntry,
+} from "./domain/audit.js";
+import {
   checkDecision,
   simulateRollback,
   type ProposalDecision,
@@ -162,6 +170,8 @@ export class MemoryStore {
   >();
   /** Rollback proposals, oldest first, same key as targeting. */
   private readonly rollbackProposals = new Map<string, RollbackProposal[]>();
+  /** Audit entries per workspace, oldest first. Never edited or removed. */
+  private readonly auditLog = new Map<string, AuditEntry[]>();
   private sequence = 0;
 
   constructor(private readonly now: () => Date = () => new Date()) {}
@@ -410,6 +420,22 @@ export class MemoryStore {
     };
     versions.push(created);
     this.rolloutVersions.set(key, versions);
+    const stages = created.stages.map((stage) => `${stage.percentage} %`).join(" → ");
+    this.appendAudit({
+      workspaceId,
+      flagKey,
+      environmentKey,
+      action: "rollout.version_created",
+      outcome: "applied",
+      actor: createdBy,
+      summary: `Created rollout version ${created.version}: serve ${created.serve} at ${stages}`,
+      details: {
+        version: created.version,
+        serve: created.serve,
+        stageCount: created.stages.length,
+        note: created.note,
+      },
+    });
     return cloneRolloutVersion(created);
   }
 
@@ -465,6 +491,23 @@ export class MemoryStore {
     if (input.action === "advance") {
       gate = this.evaluateReleaseGates(workspaceId, flagKey, environmentKey).evaluation;
       if (gate.verdict !== "pass") {
+        this.appendAudit({
+          workspaceId,
+          flagKey,
+          environmentKey,
+          action: "rollout.transitioned",
+          outcome: "denied",
+          denialCode: "GATE_BLOCKED",
+          actor,
+          summary: `Advance from ${describeState(saved.state)} blocked by the release gate (${gate.verdict})`,
+          details: {
+            transitionAction: "advance",
+            baseSequence: input.baseSequence,
+            gateVerdict: gate.verdict,
+            breached: gate.breached.join(",") || null,
+            metricsDigest: gate.sourceDigest,
+          },
+        });
         throw new ApiError(409, "GATE_BLOCKED", `Cannot advance: ${describeBlock(gate)}`, {
           gate,
         });
@@ -487,12 +530,32 @@ export class MemoryStore {
     });
     // Any move makes pending rollback simulations stale. An approval marks its
     // own proposal approved right after this.
+    const outdated: string[] = [];
     for (const proposal of this.rollbackProposals.get(key) ?? []) {
-      if (proposal.status === "pending") {
+      if (proposal.status === "pending" && proposal.id !== proposalId) {
         proposal.status = "outdated";
         proposal.outdatedBySequence = transition.sequence;
+        outdated.push(proposal.id);
       }
     }
+    this.appendAudit({
+      workspaceId,
+      flagKey,
+      environmentKey,
+      action: "rollout.transitioned",
+      outcome: "applied",
+      actor,
+      summary: `${input.action.replace("_", " ")}: ${describeState(transition.from)} → ${describeState(transition.to)}`,
+      details: {
+        transitionAction: input.action,
+        transitionSequence: transition.sequence,
+        reason: transition.reason || null,
+        gateVerdict: gate?.verdict ?? null,
+        metricsDigest: gate?.sourceDigest ?? null,
+        proposalId: proposalId ?? null,
+        outdatedProposals: outdated.join(",") || null,
+      },
+    });
     return { state: { ...result.state }, transition: cloneTransition(transition) };
   }
 
@@ -573,6 +636,22 @@ export class MemoryStore {
     };
     proposals.push(proposal);
     this.rollbackProposals.set(key, proposals);
+    this.appendAudit({
+      workspaceId,
+      flagKey,
+      environmentKey,
+      action: "rollback.proposed",
+      outcome: "applied",
+      actor,
+      summary: `Proposed rollback ${proposal.id} from ${describeState(state)}`,
+      details: {
+        proposalId: proposal.id,
+        baseSequence: state.sequence,
+        reason: input.reason,
+        gateVerdict: result.simulation.gate.verdict,
+        metricsDigest: result.simulation.observed?.sourceDigest ?? null,
+      },
+    });
     return structuredClone(proposal);
   }
 
@@ -590,7 +669,20 @@ export class MemoryStore {
   ): { proposal: RollbackProposal; state: RolloutState } {
     const proposal = this.findRollbackProposal(workspaceId, flagKey, environmentKey, proposalId);
     const check = checkDecision(proposal, input.decision, actor);
+    const action = input.decision === "approve" ? "rollback.approved" : "rollback.rejected";
     if (!check.ok) {
+      const code = check.status === 403 ? "FORBIDDEN" : "PROPOSAL_NOT_PENDING";
+      this.appendAudit({
+        workspaceId,
+        flagKey,
+        environmentKey,
+        action,
+        outcome: "denied",
+        denialCode: code,
+        actor,
+        summary: `Could not ${input.decision} rollback ${proposal.id}: ${check.problem}`,
+        details: { proposalId: proposal.id, proposalStatus: proposal.status },
+      });
       throw check.status === 403
         ? new ApiError(403, "FORBIDDEN", check.problem)
         : new ApiError(409, "PROPOSAL_NOT_PENDING", check.problem, { status: proposal.status });
@@ -621,6 +713,26 @@ export class MemoryStore {
       note,
       transitionSequence,
     };
+    this.appendAudit({
+      workspaceId,
+      flagKey,
+      environmentKey,
+      action,
+      outcome: "applied",
+      actor,
+      summary:
+        input.decision === "approve"
+          ? `Approved rollback ${proposal.id} proposed by ${proposal.proposedBy}`
+          : proposal.proposedBy === actor
+            ? `Withdrew rollback ${proposal.id}`
+            : `Rejected rollback ${proposal.id} proposed by ${proposal.proposedBy}`,
+      details: {
+        proposalId: proposal.id,
+        proposedBy: proposal.proposedBy,
+        note: note || null,
+        transitionSequence,
+      },
+    });
     return {
       proposal: structuredClone(proposal),
       state: this.getRolloutProgress(workspaceId, flagKey, environmentKey).state,
@@ -790,10 +902,33 @@ export class MemoryStore {
     if (flag.archived) {
       throw new ApiError(409, "CONFLICT", `Flag "${flagKey}" is archived`);
     }
-    this.gatePolicies.set(targetingKey(workspaceId, flagKey, environmentKey), {
+    const key = targetingKey(workspaceId, flagKey, environmentKey);
+    const before = this.gatePolicies.get(key)?.policy ?? DEFAULT_GATE_POLICY;
+    this.gatePolicies.set(key, {
       policy: { ...policy },
       updatedAt: this.now().toISOString(),
       updatedBy,
+    });
+    const changed = (Object.keys(policy) as Array<keyof GatePolicy>).filter(
+      (field) => policy[field] !== before[field],
+    );
+    const details: AuditEntry["details"] = { changedFields: changed.join(",") || null };
+    for (const field of changed) {
+      details[`${field}.before`] = before[field];
+      details[`${field}.after`] = policy[field];
+    }
+    this.appendAudit({
+      workspaceId,
+      flagKey,
+      environmentKey,
+      action: "rollout.gates_updated",
+      outcome: "applied",
+      actor: updatedBy,
+      summary:
+        changed.length === 0
+          ? "Saved the release-gate policy unchanged"
+          : `Changed release gates: ${changed.join(", ")}`,
+      details,
     });
     return this.getGatePolicy(workspaceId, flagKey, environmentKey);
   }
@@ -811,6 +946,47 @@ export class MemoryStore {
       metricsComputedAt: stored?.computedAt ?? null,
       evaluatedAt: this.now().toISOString(),
     };
+  }
+
+  /**
+   * Records a refused attempt made before the store was reached, e.g. a role
+   * without the permission. Skipped when the flag or environment does not
+   * exist, so typos never fill the log.
+   */
+  recordDeniedAttempt(entry: Omit<NewAuditEntry, "outcome">): AuditEntry | null {
+    const flag = this.findFlag(entry.workspaceId, entry.flagKey);
+    const environment = this.environments.some(
+      (e) => e.workspaceId === entry.workspaceId && e.key === entry.environmentKey,
+    );
+    if (!flag || !environment) return null;
+    return structuredClone(this.appendAudit({ ...entry, outcome: "denied" }));
+  }
+
+  /** Audit entries for one workspace, newest first. */
+  listAuditEntries(workspaceId: string, filter: AuditFilter): AuditPage {
+    this.requireWorkspace(workspaceId);
+    const page = pageAuditEntries(this.auditLog.get(workspaceId) ?? [], filter);
+    return { items: page.items.map((e) => structuredClone(e)), nextBefore: page.nextBefore };
+  }
+
+  private appendAudit(input: NewAuditEntry): AuditEntry {
+    const entries = this.auditLog.get(input.workspaceId) ?? [];
+    const entry: AuditEntry = {
+      sequence: entries.length + 1,
+      workspaceId: input.workspaceId,
+      flagKey: input.flagKey,
+      environmentKey: input.environmentKey,
+      action: input.action,
+      outcome: input.outcome,
+      actor: input.actor,
+      at: this.now().toISOString(),
+      summary: input.summary,
+      denialCode: input.denialCode ?? null,
+      details: { ...input.details },
+    };
+    entries.push(entry);
+    this.auditLog.set(input.workspaceId, entries);
+    return entry;
   }
 
   private requireEnvironment(workspaceId: string, environmentKey: string): void {
