@@ -6,6 +6,7 @@ export type ApiErrorCode =
   | "INVALID_TRANSITION"
   | "STALE_METRICS"
   | "GATE_BLOCKED"
+  | "PROPOSAL_NOT_PENDING"
   | "VALIDATION_FAILED";
 
 /** An error that maps directly to an HTTP response with a stable code. */

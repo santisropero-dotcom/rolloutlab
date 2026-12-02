@@ -1,6 +1,6 @@
 # @rolloutlab/api
 
-Fastify API for workspaces, environments, flags, targeting rules, rollout plans, rollout stages and telemetry. Data lives in memory for now and is seeded with synthetic demo workspaces on start.
+Fastify API for workspaces, environments, flags, targeting rules, rollout plans, rollout stages, rollback proposals, telemetry and an audit log. Data lives in memory for now and is seeded with synthetic demo workspaces on start.
 
 ## Identity (local only)
 
@@ -13,11 +13,11 @@ Requests name a synthetic user in the `x-rolloutlab-user` header. There is no re
 | `carol` | `storefront` | viewer |
 | `dave` | `payments` | owner |
 
-| Role | Read | Create/update flags | Create environments | Send telemetry and metrics |
-|---|---|---|---|---|
-| owner | ✅ | ✅ | ✅ | ✅ |
-| editor | ✅ | ✅ | — | ✅ |
-| viewer | ✅ | — | — | — |
+| Role | Read | Create/update flags | Create environments | Send telemetry and metrics | Propose rollbacks | Decide rollback proposals | Read the audit log |
+|---|---|---|---|---|---|---|---|
+| owner | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| editor | ✅ | ✅ | — | ✅ | ✅ | — | ✅ |
+| viewer | ✅ | — | — | — | — | — | — |
 
 A user outside a workspace gets `404`, the same answer as for a workspace that does not exist.
 
@@ -43,10 +43,15 @@ A user outside a workspace gets `404`, the same answer as for a workspace that d
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/gates` | read |
 | PUT | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/gates` | owner, editor |
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/gates/evaluation` | read |
+| GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals` | read |
+| GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals/:proposalId` | read |
+| POST | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals` | owner, editor |
+| POST | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/rollout/rollback-proposals/:proposalId/decision` | owner (not the proposer, to approve) |
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/events` | read |
 | POST | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/events` | owner, editor |
 | GET | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/metrics` | read |
 | PUT | `/workspaces/:workspaceId/flags/:flagKey/environments/:environmentKey/telemetry/metrics` | owner, editor |
+| GET | `/workspaces/:workspaceId/audit` | owner, editor |
 
 Flag and environment keys are lowercase kebab case (`new-checkout`). New flags default to `false`. Errors use `{ "error": { "code", "message" } }`, plus `details` where there is more to say (a blocked advance includes the gate evaluation).
 
@@ -228,9 +233,53 @@ Limits are inclusive: exactly at the limit passes. `null` turns a limit off; at 
 
 Metrics currently cover all telemetry for the flag and environment, not just the current stage.
 
+## Rollback proposals
+
+A reviewed path to `roll_back` (`src/domain/rollback-proposals.ts`). An owner or editor proposes; an owner who did not write the proposal approves or rejects it.
+
+- `POST …/rollout/rollback-proposals` with `{ "baseSequence", "reason" }` → `201` with a **simulation** of the rollback. Nothing changes yet. The simulation holds:
+  - `from` / `to`: the current rollout state and the state `roll_back` would produce
+  - `exposure`: share inside the rollout before and after (0 %), the value served inside it, and the flag default everyone gets afterwards
+  - `observed`: treatment and control totals from the latest cohort metrics (`null` if none were computed), with `eventCount` and `sourceDigest`
+  - `gate`: the release-gate verdict, breached rules and their sentences
+  - `caveat`: the guardrail compares cohorts over the same period, which shows that treatment did worse, not that the flag caused it
+- Refused with `409 INVALID_TRANSITION` when there is nothing to roll back, `409 CONFLICT` for a stale `baseSequence` or while another proposal is pending (`error.details.proposalId`), `400` without a reason.
+- `POST …/rollback-proposals/:proposalId/decision` with `{ "decision": "approve" | "reject", "note" }`, owners only (`403` for editors and viewers):
+  - `approve` applies `roll_back` as the approver. The history entry has `proposalId` and the reason `Approved rollback proposal <id>: <reason>`. Nobody approves their own proposal (`403`).
+  - `reject` needs a `note` and leaves the rollout as it is. The proposer can reject their own proposal to withdraw it.
+- Any rollout transition marks a pending proposal `outdated` (`outdatedBySequence`), because its simulation no longer matches. Deciding a proposal that is not `pending` → `409 PROPOSAL_NOT_PENDING` with `error.details.status`.
+- `GET …/rollback-proposals` lists proposals newest first; statuses are `pending`, `approved`, `rejected`, `outdated`.
+
+```sh
+curl -s -X POST localhost:4000/workspaces/storefront/flags/new-checkout/environments/production/rollout/rollback-proposals \
+  -H 'x-rolloutlab-user: bob' -H 'content-type: application/json' -d '{"baseSequence":1,"reason":"Canary errors at 6 %"}'
+curl -s -X POST localhost:4000/workspaces/storefront/flags/new-checkout/environments/production/rollout/rollback-proposals/<id>/decision \
+  -H 'x-rolloutlab-user: alice' -H 'content-type: application/json' -d '{"decision":"approve","note":"Error budget spent"}'
+```
+
 ```sh
 # after the synthetic replay (treatment 6 % errors) and one worker run:
 curl -s -X POST localhost:4000/workspaces/storefront/flags/new-checkout/environments/production/rollout/transitions \
   -H 'x-rolloutlab-user: bob' -H 'content-type: application/json' -d '{"action":"advance","baseSequence":1}'
 # 409 {"error":{"code":"GATE_BLOCKED","message":"Cannot advance: Release gate breached: Treatment error rate 5.13 % is above the 2 % limit; Treatment errors exceed control by 4.09 pp, more than the 1 pp allowed","details":{"gate":{…}}}}
+```
+
+## Audit log
+
+Every rollout decision leaves an entry in its workspace's audit log (`src/domain/audit.ts`). Entries are append-only; the API has no way to edit or delete one.
+
+| Action | Recorded when |
+|---|---|
+| `rollout.version_created` | a rollout version is published (including the seeded one) |
+| `rollout.transitioned` | a stage move is applied, or refused by the release gate (`GATE_BLOCKED`) or the caller's role (`FORBIDDEN`) |
+| `rollout.gates_updated` | a gate policy is saved; `details` lists each changed limit with its old and new value |
+| `rollback.proposed` | a proposal is recorded, or a role without `rollback:propose` tries |
+| `rollback.approved` / `rollback.rejected` | an owner decides, or a decision is refused: wrong role, self-approval (`FORBIDDEN`) or not pending (`PROPOSAL_NOT_PENDING`) |
+
+Each entry has a per-workspace `sequence`, `action`, `outcome` (`applied` or `denied`), `actor`, `at`, a one-line `summary`, `denialCode` and flat `details` (proposal id, transition sequence, gate verdict, breached rules, metrics digest, reason or note, proposals a move made `outdated`). Refusals are only recorded for members acting on a flag and environment that exist; outsiders (`404`), anonymous calls (`401`), stale `baseSequence` conflicts and moves the state machine does not allow change nothing and are not logged.
+
+`GET /workspaces/:workspaceId/audit` lists entries newest first. Filters: `flagKey`, `environmentKey`, `action`, `outcome`, `actor`; paging: `limit` (1–200, default 50) and `before=<nextBefore>` from the previous page.
+
+```sh
+curl -s 'localhost:4000/workspaces/storefront/audit?outcome=denied' -H 'x-rolloutlab-user: alice'
 ```

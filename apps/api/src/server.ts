@@ -1,5 +1,6 @@
 import Fastify, { type FastifyError } from "fastify";
 import { ApiError } from "./errors.js";
+import { registerAuditRoutes } from "./routes/audit.js";
 import { registerEvaluationRoutes } from "./routes/evaluation.js";
 import { registerRolloutRoutes } from "./routes/rollouts.js";
 import { registerTargetingRoutes } from "./routes/targeting.js";
@@ -54,6 +55,7 @@ export function buildServer(options: ServerOptions = {}) {
   registerEvaluationRoutes(app, store);
   registerRolloutRoutes(app, store);
   registerTelemetryRoutes(app, store);
+  registerAuditRoutes(app, store);
 
   return app;
 }

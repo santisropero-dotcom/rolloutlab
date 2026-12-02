@@ -139,3 +139,207 @@ button.primary {
   color: #57606a;
   font-size: 0.9rem;
 }
+
+/* Release dashboard */
+
+.release {
+  --series-treatment: #2a78d6;
+  --series-control: #eb6834;
+  --gate-limit: #52514e;
+  --grid: #e1e4e8;
+  display: grid;
+  gap: 1rem;
+}
+
+.release h1,
+.release h2 {
+  margin: 0 0 0.5rem;
+}
+
+.release-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2rem;
+  margin: 0;
+}
+
+.release-stats dt {
+  color: #57606a;
+  font-size: 0.85rem;
+}
+
+.release-stats dd {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.verdict-pass {
+  color: #116329;
+}
+
+.verdict-fail {
+  color: #a40e26;
+}
+
+.verdict-insufficient_data {
+  color: #7d4e00;
+}
+
+.gate-checks {
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.trend-grid-layout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 1rem;
+}
+
+.trend {
+  margin: 0;
+}
+
+.trend-title {
+  font-weight: 600;
+}
+
+.trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 0;
+  margin: 0.5rem 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 0.35rem;
+  vertical-align: middle;
+  border-radius: 2px;
+}
+
+.swatch-treatment {
+  background: var(--series-treatment);
+}
+
+.swatch-control {
+  background: var(--series-control);
+}
+
+.swatch-limit {
+  background: repeating-linear-gradient(90deg, var(--gate-limit) 0 4px, transparent 4px 7px);
+}
+
+.trend-svg {
+  width: 100%;
+  height: auto;
+  font-size: 11px;
+}
+
+.trend-grid line {
+  stroke: var(--grid);
+}
+
+.trend-grid text,
+.trend-axis {
+  fill: #57606a;
+}
+
+.trend-limit {
+  stroke: var(--gate-limit);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+.trend-series polyline {
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.trend-series circle {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.trend-treatment polyline {
+  stroke: var(--series-treatment);
+}
+
+.trend-treatment circle {
+  fill: var(--series-treatment);
+}
+
+.trend-control polyline {
+  stroke: var(--series-control);
+}
+
+.trend-control circle {
+  fill: var(--series-control);
+}
+
+.trend-end-label {
+  fill: #1f2328;
+}
+
+.trend-table {
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.trend-table th,
+.trend-table td {
+  padding: 0.2rem 0.6rem;
+  text-align: left;
+}
+
+.decision-stop {
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid #7d4e00;
+  background: #fff7e6;
+}
+
+.decision-stop-rolled_back {
+  border-left-color: #b42318;
+  background: #fdecea;
+}
+
+.decision-list {
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.decision {
+  padding-left: 0.75rem;
+  border-left: 2px solid #d0d5dd;
+}
+
+.decision-stop-entry {
+  border-left-color: #b42318;
+}
+
+.decision p {
+  margin: 0.15rem 0;
+}
+
+.decision-change {
+  font-size: 0.9rem;
+}
+
+.decision-reason {
+  font-style: italic;
+}
+
+.decision-gate summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+}

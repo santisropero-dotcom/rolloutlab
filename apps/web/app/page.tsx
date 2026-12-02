@@ -29,6 +29,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       <header>
         <h1>RolloutLab sample storefront</h1>
         <p>A small shop used to try out flags and rollouts. All products and prices are synthetic.</p>
+        <p>
+          <a href="/releases">Release dashboard</a> for the <code>new-checkout</code> rollout.
+        </p>
       </header>
       <Storefront newCheckout={explanation.value} />
       <FlagReasonPanel explanation={explanation} shopper={shopper} problems={load.problems} />

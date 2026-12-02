@@ -12,11 +12,22 @@ export type Permission =
   | "workspace:read"
   | "flags:write"
   | "environments:write"
-  | "telemetry:write";
+  | "telemetry:write"
+  | "rollback:propose"
+  | "rollback:approve"
+  | "audit:read";
 
 const grants: Readonly<Record<Role, readonly Permission[]>> = {
-  owner: ["workspace:read", "flags:write", "environments:write", "telemetry:write"],
-  editor: ["workspace:read", "flags:write", "telemetry:write"],
+  owner: [
+    "workspace:read",
+    "flags:write",
+    "environments:write",
+    "telemetry:write",
+    "rollback:propose",
+    "rollback:approve",
+    "audit:read",
+  ],
+  editor: ["workspace:read", "flags:write", "telemetry:write", "rollback:propose", "audit:read"],
   viewer: ["workspace:read"],
 };
 
