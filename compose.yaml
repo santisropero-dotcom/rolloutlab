@@ -27,5 +27,51 @@ services:
       timeout: 3s
       retries: 10
 
+  # Application images (Dockerfile targets). Started only with the `app`
+  # profile: `pnpm app:up` / `docker compose --profile app up -d --build --wait`.
+  # The API keeps its data in memory for now, so it does not wait on PostgreSQL or Redis.
+  api:
+    profiles: ["app"]
+    build:
+      context: .
+      target: api
+    image: rolloutlab-api:local
+    environment:
+      API_PORT: "4000"
+    ports:
+      - "4000:4000"
+
+  worker:
+    profiles: ["app"]
+    build:
+      context: .
+      target: worker
+    image: rolloutlab-worker:local
+    environment:
+      ROLLOUTLAB_API_URL: http://api:4000
+      ROLLOUTLAB_WORKER_USER: bob
+      ROLLOUTLAB_METRICS_TARGETS: storefront/new-checkout/production
+      ROLLOUTLAB_METRICS_WINDOW_MINUTES: "15"
+      ROLLOUTLAB_WORKER_INTERVAL_MS: "30000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    profiles: ["app"]
+    build:
+      context: .
+      target: web
+    image: rolloutlab-web:local
+    environment:
+      ROLLOUTLAB_API_URL: http://api:4000
+      ROLLOUTLAB_DASHBOARD_USER: carol
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   pgdata:

@@ -81,4 +81,29 @@ flowchart LR
 
 ## Getting started
 
-Setup instructions will be added once the first packages are in place.
+Requires Node.js 22 and pnpm 9.12 (`npm install -g pnpm@9.12.0`).
+
+```bash
+pnpm install
+pnpm test          # builds the shared packages, then runs every Vitest suite
+pnpm dev           # API on :4000, storefront and release dashboard on :3000, metrics worker
+```
+
+The API keeps its data in memory and seeds synthetic demo workspaces on start; see `apps/api/README.md` for the demo users.
+
+### Containers
+
+One multi-stage `Dockerfile` builds three images (`--target api`, `worker`, `web`). Each runs as the unprivileged `node` user; the Node services ship only their production dependencies (`pnpm deploy --prod`) and the web image runs the Next.js standalone server.
+
+```bash
+pnpm app:up        # docker compose --profile app up -d --build --wait
+pnpm app:down
+```
+
+| Service | Port | Health | Settings |
+|---|---|---|---|
+| `api` | 4000 | `GET /health` | `API_PORT` |
+| `web` | 3000 | `GET /health` | `ROLLOUTLAB_API_URL`, `ROLLOUTLAB_DASHBOARD_USER`, `ROLLOUTLAB_FLAG_SNAPSHOT` |
+| `worker` | — | — | `ROLLOUTLAB_API_URL`, `ROLLOUTLAB_WORKER_USER`, `ROLLOUTLAB_METRICS_*`, `ROLLOUTLAB_WORKER_INTERVAL_MS` |
+
+`pnpm infra:up` still starts only PostgreSQL and Redis; the app services don't use them yet.
