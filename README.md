@@ -70,6 +70,7 @@ flowchart LR
 
 ## Documentation
 
+- [Architecture](docs/architecture.md) — components, the telemetry-to-decision flow, trust boundaries, why cohorts stay stable, and how to reproduce the demo
 - [Release gates](docs/release-gates.md) — which moves are gated, verdicts, rules and defaults, where the metrics come from
 - [Cache invalidation](docs/cache-invalidation.md) — every copy of flags, metrics and rollout state, what refreshes it and what stops stale writes
 
@@ -91,6 +92,7 @@ Requires Node.js 22 and pnpm 9.12 (`npm install -g pnpm@9.12.0`).
 ```bash
 pnpm install
 pnpm test          # builds the shared packages, then runs every Vitest suite
+pnpm e2e           # builds everything, then runs the demo end to end against the real API, worker and dashboard
 pnpm dev           # API on :4000, storefront and release dashboard on :3000, metrics worker
 ```
 

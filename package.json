@@ -13,6 +13,7 @@
     "lint": "eslint .",
     "typecheck": "pnpm build:packages && pnpm -r typecheck",
     "test": "pnpm build:packages && pnpm -r test",
+    "e2e": "pnpm build && pnpm --filter @rolloutlab/e2e e2e",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down",
     "app:up": "docker compose --profile app up -d --build --wait",

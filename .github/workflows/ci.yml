@@ -44,6 +44,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: End-to-end tests
+        run: pnpm --filter @rolloutlab/e2e e2e
+
       - name: API health check
         run: |
           node apps/api/dist/server.js &
