@@ -44,6 +44,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: End-to-end tests
+        run: pnpm --filter @rolloutlab/e2e e2e
+
       - name: API health check
         run: |
           node apps/api/dist/server.js &
@@ -58,3 +61,32 @@ jobs:
           kill "$pid" || true
           echo "API did not answer /health"
           exit 1
+
+  containers:
+    name: Container images
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build images
+        run: docker compose --profile app build
+
+      - name: Start API and web
+        run: docker compose --profile app up -d --wait api web
+
+      - name: Smoke checks
+        run: |
+          curl -fsS http://127.0.0.1:4000/health
+          curl -fsS http://127.0.0.1:3000/health
+          curl -fsS -o /dev/null http://127.0.0.1:3000/
+          curl -fsS -o /dev/null http://127.0.0.1:3000/releases/storefront/new-checkout/production
+          docker compose --profile app run --rm worker node dist/index.js --once
+
+      - name: Container logs
+        if: failure()
+        run: docker compose --profile app logs
+
+      - name: Stop
+        if: always()
+        run: docker compose --profile app down

@@ -68,6 +68,12 @@ flowchart LR
 - Only an authorized owner can approve a rollback, and every decision is audited.
 - One workspace can never change another workspace's flags.
 
+## Documentation
+
+- [Architecture](docs/architecture.md) — components, the telemetry-to-decision flow, trust boundaries, why cohorts stay stable, and how to reproduce the demo
+- [Release gates](docs/release-gates.md) — which moves are gated, verdicts, rules and defaults, where the metrics come from
+- [Cache invalidation](docs/cache-invalidation.md) — every copy of flags, metrics and rollout state, what refreshes it and what stops stale writes
+
 ## Roadmap
 
 | Week | Focus | Status |
@@ -77,8 +83,34 @@ flowchart LR
 | Week 3 | **Provider & rollouts** — Add local OpenFeature provider, show flag evaluation reasons, add rollout versions, add stage-transition state machine | ✅ Done |
 | Week 4 | **Telemetry & gates** — Ingest and deduplicate events, aggregate cohort metrics in a worker, evaluate thresholds and minimum sample sizes | ✅ Done |
 | Week 5 | **Dashboard & rollback** — Add release dashboard with metric trends, add decision history, add simulated rollback proposals with role checks, record rollout audit entries | ✅ Done |
-| Week 6 | **Release** — Cover concurrent delivery and measure evaluation latency, package containers, document cache invalidation and release gates, add end-to-end tests and architecture docs | Planned |
+| Week 6 | **Release** — Cover concurrent delivery and measure evaluation latency, package containers, document cache invalidation and release gates, add end-to-end tests and architecture docs | ✅ Done |
 
 ## Getting started
 
-Setup instructions will be added once the first packages are in place.
+Requires Node.js 22 and pnpm 9.12 (`npm install -g pnpm@9.12.0`).
+
+```bash
+pnpm install
+pnpm test          # builds the shared packages, then runs every Vitest suite
+pnpm e2e           # builds everything, then runs the demo end to end against the real API, worker and dashboard
+pnpm dev           # API on :4000, storefront and release dashboard on :3000, metrics worker
+```
+
+The API keeps its data in memory and seeds synthetic demo workspaces on start; see `apps/api/README.md` for the demo users.
+
+### Containers
+
+One multi-stage `Dockerfile` builds three images (`--target api`, `worker`, `web`). Each runs as the unprivileged `node` user; the Node services ship only their production dependencies (`pnpm deploy --prod`) and the web image runs the Next.js standalone server.
+
+```bash
+pnpm app:up        # docker compose --profile app up -d --build --wait
+pnpm app:down
+```
+
+| Service | Port | Health | Settings |
+|---|---|---|---|
+| `api` | 4000 | `GET /health` | `API_PORT` |
+| `web` | 3000 | `GET /health` | `ROLLOUTLAB_API_URL`, `ROLLOUTLAB_DASHBOARD_USER`, `ROLLOUTLAB_FLAG_SNAPSHOT` |
+| `worker` | — | — | `ROLLOUTLAB_API_URL`, `ROLLOUTLAB_WORKER_USER`, `ROLLOUTLAB_METRICS_*`, `ROLLOUTLAB_WORKER_INTERVAL_MS` |
+
+`pnpm infra:up` still starts only PostgreSQL and Redis; the app services don't use them yet.
