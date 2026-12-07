@@ -17,7 +17,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bench": "node bench/evaluation-latency.mjs"
   },
   "peerDependencies": {
     "@openfeature/server-sdk": "^1.17.0"

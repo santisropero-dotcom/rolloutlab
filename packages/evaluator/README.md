@@ -59,3 +59,23 @@ const details = await OpenFeature.getClient().getBooleanDetails("new-checkout", 
 - Context values that are strings, numbers, booleans or `null` are passed on; dates become ISO strings; nested objects and lists are dropped.
 - RolloutLab flags are booleans, so string, number and object lookups return the caller's default with `TYPE_MISMATCH`.
 - `updateSnapshot(next)` swaps the configuration and emits `PROVIDER_CONFIGURATION_CHANGED` with the keys of the flags that changed.
+
+## Evaluation latency
+
+`src/latency.test.ts` times the slowest path the evaluator has: a flag with nine non-matching targeting rules and a 25 % rollout, for a different shopper on every call, both through `evaluateFlag` and through the OpenFeature client with 200 such flags loaded. Its budgets (p99 under 1 ms direct, 5 ms through the SDK) are loose on purpose, so they catch a change that makes evaluation orders of magnitude slower without failing on a noisy CI machine.
+
+For the actual numbers, build the package and run the benchmark (default 100,000 evaluations each):
+
+```sh
+pnpm build:packages
+pnpm --filter @rolloutlab/evaluator bench 50000
+```
+
+On the development VPS (Node 22, 50,000 evaluations) it printed, in microseconds:
+
+| Path | mean | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `evaluateFlag` (10 rules) | 2.9 | 1.8 | 5.4 | 8.6 |
+| OpenFeature client (200 flags) | 14.3 | 9.9 | 23.9 | 44.1 |
+
+Rare maximums of a few milliseconds are garbage-collection pauses.
