@@ -68,6 +68,11 @@ flowchart LR
 - Only an authorized owner can approve a rollback, and every decision is audited.
 - One workspace can never change another workspace's flags.
 
+## Documentation
+
+- [Release gates](docs/release-gates.md) — which moves are gated, verdicts, rules and defaults, where the metrics come from
+- [Cache invalidation](docs/cache-invalidation.md) — every copy of flags, metrics and rollout state, what refreshes it and what stops stale writes
+
 ## Roadmap
 
 | Week | Focus | Status |
